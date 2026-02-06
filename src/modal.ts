@@ -6,12 +6,15 @@ import { PageSize } from "./constant";
 import i18n, { type Lang } from "./i18n";
 import BetterExportPdfPlugin from "./main";
 import { exportToPDF, getOutputFile, getOutputPath } from "./pdf";
+import { exportToDocx, getOutputDocxFile } from "./docx";
 import { createWebview, fixDoc, getAllStyles, getPatchStyle, renderMarkdown, type ParamType } from "./render";
 import { isNumber, mm2px, px2mm, safeParseFloat, safeParseInt, traverseFolder } from "./utils";
 import Progress from "./Progress.svelte";
 import { mount, unmount } from "svelte";
 import pLimit from "p-limit";
 export type PageSizeType = electron.PrintToPDFOptions["pageSize"];
+
+export type ExportFormat = "pdf" | "docx";
 
 export interface TConfig {
   pageSize: PageSizeType | "Custom";
@@ -34,6 +37,8 @@ export interface TConfig {
   cssSnippet?: string;
 
   multiple?: boolean;
+
+  exportFormat?: ExportFormat;
 }
 
 export type DocType = { doc: Document; frontMatter?: FrontMatterCache; file: TFile };
@@ -93,6 +98,7 @@ export class ExportConfigModal extends Modal {
       displayHeader: plugin.settings.displayHeader ?? true,
       displayFooter: plugin.settings.displayHeader ?? true,
       cssSnippet: "0",
+      exportFormat: "pdf",
       ...(plugin.settings?.prevConfig ?? {}),
     } as TConfig;
   }
@@ -362,27 +368,58 @@ export class ExportConfigModal extends Modal {
         }
       }
 
-      if (this.multiplePdf) {
-        const outputPath = await getOutputPath(title);
-        console.log("output:", outputPath);
-        if (outputPath) {
-          await Promise.all(
-            this.webviews.map(async (wb, i) => {
-              await exportToPDF(
-                `${outputPath}/${this.docs[i].file.basename}.pdf`,
-                { ...this.plugin.settings, ...this.config },
-                wb,
-                this.docs[i],
-              );
-            }),
-          );
-          this.close();
+      // Obter diretório do plugin para carregar o template DOCX
+      // @ts-ignore
+      const pluginDir = this.plugin.manifest.dir ? `${this.app.vault.adapter.basePath}/.obsidian/plugins/${this.plugin.manifest.id}` : "";
+
+      if (this.config.exportFormat === "docx") {
+        // Exportação DOCX
+        if (this.multiplePdf) {
+          const outputPath = await getOutputPath(title);
+          if (outputPath) {
+            await Promise.all(
+              this.docs.map(async (docItem) => {
+                await exportToDocx(
+                  `${outputPath}/${docItem.file.basename}.docx`,
+                  { ...this.plugin.settings, ...this.config },
+                  docItem,
+                  pluginDir,
+                );
+              }),
+            );
+            this.close();
+          }
+        } else {
+          const outputFile = await getOutputDocxFile(title, this.plugin.settings.isTimestamp);
+          if (outputFile) {
+            await exportToDocx(outputFile, { ...this.plugin.settings, ...this.config }, this.docs[0], pluginDir);
+            this.close();
+          }
         }
       } else {
-        const outputFile = await getOutputFile(title, this.plugin.settings.isTimestamp);
-        if (outputFile) {
-          await exportToPDF(outputFile, { ...this.plugin.settings, ...this.config }, this.webviews[0], this.docs[0]);
-          this.close();
+        // Exportação PDF (comportamento original)
+        if (this.multiplePdf) {
+          const outputPath = await getOutputPath(title);
+          console.log("output:", outputPath);
+          if (outputPath) {
+            await Promise.all(
+              this.webviews.map(async (wb, i) => {
+                await exportToPDF(
+                  `${outputPath}/${this.docs[i].file.basename}.pdf`,
+                  { ...this.plugin.settings, ...this.config },
+                  wb,
+                  this.docs[i],
+                );
+              }),
+            );
+            this.close();
+          }
+        } else {
+          const outputFile = await getOutputFile(title, this.plugin.settings.isTimestamp);
+          if (outputFile) {
+            await exportToPDF(outputFile, { ...this.plugin.settings, ...this.config }, this.webviews[0], this.docs[0]);
+            this.close();
+          }
         }
       }
     };
@@ -410,6 +447,17 @@ export class ExportConfigModal extends Modal {
   }
 
   private generateForm(contentEl: HTMLDivElement) {
+    // Seletor de formato de exportação (PDF ou DOCX)
+    new Setting(contentEl).setName("Export Format").addDropdown((dropdown) => {
+      dropdown
+        .addOption("pdf", "PDF")
+        .addOption("docx", "DOCX (Word)")
+        .setValue(this.config.exportFormat ?? "pdf")
+        .onChange(async (value: string) => {
+          this.config.exportFormat = value as ExportFormat;
+        });
+    });
+
     new Setting(contentEl).setName(this.i18n.exportDialog.filenameAsTitle).addToggle((toggle) =>
       toggle
         .setTooltip("Include file name as title")
